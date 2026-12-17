@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { useNavigate } from 'react-router';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { History, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
@@ -17,6 +19,40 @@ import { OrbParams, demoFrame, resolveOrbState, splitStatusFrames, type Effort, 
  */
 
 const REPO = 'github.com/codeWithNitish01/OpenUltron';
+
+// A list's side follows its first letter (bullets sit on that side).
+const dirOf = (node: unknown) =>
+  /^[^A-Za-z\u0600-\u06FF]*[\u0600-\u06FF]/.test(textOf(node)) ? 'rtl' : 'ltr';
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const textOf = (n: any): string => n?.value ?? (n?.children ?? []).map(textOf).join('');
+
+// dir="auto" on every block: Persian reads right-to-left, English lines stay left-to-right.
+// ponytail: no images, a reply could otherwise leak data through an image URL.
+/* eslint-disable @typescript-eslint/no-unused-vars */
+const MD: React.ComponentProps<typeof ReactMarkdown>['components'] = {
+  p: ({ node, ...props }) => <p dir="auto" {...props} />,
+  li: ({ node, ...props }) => <li dir="auto" {...props} />,
+  ul: ({ node, ...props }) => <ul dir={dirOf(node)} {...props} />,
+  ol: ({ node, ...props }) => <ol dir={dirOf(node)} {...props} />,
+  h1: ({ node, ...props }) => <h3 dir="auto" {...props} />,
+  h2: ({ node, ...props }) => <h3 dir="auto" {...props} />,
+  h3: ({ node, ...props }) => <h3 dir="auto" {...props} />,
+  blockquote: ({ node, ...props }) => <blockquote dir="auto" {...props} />,
+  table: ({ node, ...props }) => <table dir="auto" {...props} />,
+  pre: ({ node, ...props }) => <pre dir="ltr" {...props} />,
+  a: ({ node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+};
+/* eslint-enable @typescript-eslint/no-unused-vars */
+
+function Markdown({ text }: { text: string }) {
+  return (
+    <div className="jv-md">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={['img']} components={MD}>
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+}
 
 type Phase = 'idle' | 'listening' | 'thinking' | 'speaking';
 type Look = 'orb' | 'humanoid';
@@ -47,7 +83,7 @@ const KOKORO_VOICES = [
 type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
-  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN';
+  lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'fa-IR';
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -91,6 +127,9 @@ const FOLLOW_UP_MS = 30000; // wake word needed again after 30 s of quiet
 // Saying just one of these while Ultron talks stops it, with no reply.
 const LEARN_VOICE = /\b(learn|train on|record|set up|remember) my voice\b/i;
 const STOP_WORDS = /^\s*(ok(ay)?\s+)?((ultron|ultron)\s+)?(stop|wait|hold on|enough|shut up|quiet|ruko|bas|chup)\b[\s.!,]*(ultron|ultron|please)?[\s.!]*$/i;
+// \b only knows Latin letters, so Persian commands get their own patterns.
+const STOP_WORDS_FA = /^\s*((آلترون|التران|اولترون)[\s،,]+)?(بس کن|بسه|ساکت|صبر کن|وایسا|توقف|کافیه|کافی است)[\s.!،؟]*$/;
+const isStop = (s: string) => STOP_WORDS.test(s) || STOP_WORDS_FA.test(s);
 const THRESHOLDS = [0.035, 0.026, 0.018, 0.012, 0.008];
 
 type Ring = { buf: Float32Array; pos: number; rate: number; stop: () => void };
@@ -138,7 +177,9 @@ function systemPrompt(s: Settings): string {
       ? 'Reply in one to three short spoken sentences.'
       : 'Reply thoroughly but conversationally, in short spoken sentences.';
   const language =
-    s.lang === 'hi-IN'
+    s.lang === 'fa-IR'
+      ? 'Always reply in natural spoken Persian (Farsi) written in Persian script, whatever language the tool results or earlier messages use. If asked who you are, say in Persian that you are Ultron, an artificial intelligence made by your creator.'
+      : s.lang === 'hi-IN'
       ? 'Reply in simple spoken Hindi written in Devanagari script (keep English tech words in Latin letters).'
       : 'Always reply in English, even if the user mixes in Hindi words.';
   return (
@@ -415,9 +456,9 @@ export function UltronPage() {
     if (!recent) return false;
     // After Ultron stops, a short answer like "send"/"cancel" is the user,
     // even though the draft read-back contains those words.
-    if (phaseRef.current === 'listening' && /^\s*(send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b/i.test(heard)) return false;
-    const reply: string[] = spokenRef.current.toLowerCase().match(/[a-z0-9']+/g) ?? [];
-    const all: string[] = heard.toLowerCase().match(/[a-z0-9']+/g) ?? [];
+    if (phaseRef.current === 'listening' && /^\s*((send|yes|yeah|ok|cancel|no|nope|haan|nahi|stop)\b|(بله|آره|باشه|نه|لغو|بفرست)(?![\p{L}]))/iu.test(heard)) return false;
+    const reply: string[] = spokenRef.current.toLowerCase().match(/[\p{L}\p{M}\p{N}\u200c']+/gu) ?? [];
+    const all: string[] = heard.toLowerCase().match(/[\p{L}\p{M}\p{N}\u200c']+/gu) ?? [];
     // Ignore little words ("the", "to", "it") that match any reply.
     const words = all.filter((w) => w.length > 3);
     if (!words.length) return all.length > 0 && all.every((w) => reply.includes(w));
@@ -437,7 +478,7 @@ export function UltronPage() {
   const stripEcho = useCallback((heard: string): string => {
     const recent = phaseRef.current === 'speaking' || phaseRef.current === 'thinking' || Date.now() - spokeAtRef.current < 4000;
     if (!recent) return heard;
-    const norm = (w: string) => w.toLowerCase().replace(/[^a-z0-9']/g, '');
+    const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\u200c']/gu, '');
     const reply = (spokenRef.current.match(/\S+/g) ?? []).map(norm).filter(Boolean);
     const toks = heard.match(/\S+/g) ?? [];
     const words = toks.map(norm);
@@ -516,7 +557,7 @@ export function UltronPage() {
       // your sentence ends. Two words (or "stop"/"wait") so a cough doesn't.
       const p = phaseRef.current;
       if ((p === 'speaking' || p === 'thinking') && settingsRef.current.bargeIn) {
-        if (live.split(' ').length >= 2 || STOP_WORDS.test(live)) bargeRef.current();
+        if (live.split(' ').length >= 2 || isStop(live)) bargeRef.current();
       }
       window.clearTimeout(timer);
       timer = window.setTimeout(commit, settingsRef.current.pauseMs);
@@ -574,6 +615,18 @@ export function UltronPage() {
     if (settingsRef.current.ears === 'whisper' || !startRecognition()) startRecorder();
   }, [go, startRecognition, startRecorder]);
 
+  /** Drop the recognition session that listened through Ultron's reply: the
+   * next resume() opens a clean one, so his words don't swallow yours. Not used
+   * on barge-in, where that session already holds what you are saying. */
+  const freshEars = useCallback(() => {
+    const r = recogRef.current;
+    if (!r) return;
+    recogRef.current = null;
+    r.onresult = r.onend = r.onerror = null;
+    r.abort();
+    setHeardLive('');
+  }, []);
+
   // ----------------------------------------------------------------- speaking
   const playKokoro = useCallback(async (blob: Blob, runId: number) => {
     const ctx = ctxRef.current ?? new AudioContext();
@@ -605,9 +658,11 @@ export function UltronPage() {
         const s = settingsRef.current;
         // Hindi needs a Hindi voice: an English one mangles it
         const hindi = /[\u0900-\u097f]/.test(text);
-        const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN') : pickBrowserVoice(s.browserVoice);
+        const other = hindi ? 'hi-IN' : /[\u0600-\u06ff]/.test(text) ? 'fa-IR' : '';
+        const local = speechSynthesis.getVoices().filter((x) => x.lang === other);
+        const v = other ? local.find((x) => /Farid/i.test(x.name)) || local[0] : pickBrowserVoice(s.browserVoice);
         if (v) u.voice = v;
-        if (hindi) u.lang = 'hi-IN';
+        if (other) u.lang = other;
         u.rate = s.rate;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
@@ -658,7 +713,7 @@ export function UltronPage() {
       let playing: Promise<void> = Promise.resolve();
       const speak = (sentence: string) => {
         const clean = cleanForSpeech(sentence, s.creator);
-        if (!/[a-z0-9]/i.test(clean)) return;
+        if (!/[\p{L}\p{N}]/u.test(clean)) return;
         const audio =
           s.engine === 'kokoro'
             ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
@@ -698,7 +753,7 @@ export function UltronPage() {
         spokenRef.current = shown;
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
-        while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
+        while ((m = pending.match(/^([\s\S]*?[.!?…।؟])(\s+)/))) {
           speak(m[1]);
           pending = pending.slice(m[0].length);
         }
@@ -768,9 +823,10 @@ export function UltronPage() {
       spokeAtRef.current = Date.now();
       setAwakeUntil(awakeRef.current);
       abortRef.current = null;
+      freshEars();
       resume();
     },
-    [go, orbBeat, playBrowser, playKokoro, resume, say],
+    [freshEars, go, orbBeat, playBrowser, playKokoro, resume, say],
   );
 
   /** Speak a server event (fired reminder, morning brief) without asking the model. */
@@ -782,7 +838,7 @@ export function UltronPage() {
       say({ role: 'ultron', text: shown });
       spokenRef.current = shown;
       go('speaking');
-      for (const part of shown.match(/[^.!?…।]+[.!?…।]*\s*/g) || [shown]) {
+      for (const part of shown.match(/[^.!?…।؟]+[.!?…।؟]*\s*/g) || [shown]) {
         if (runId !== runIdRef.current) return;
         if (s.engine !== 'browser') {
           const blob = await (s.engine === 'ultron'
@@ -793,9 +849,12 @@ export function UltronPage() {
         } else await playBrowser(part, runId);
       }
       spokeAtRef.current = Date.now();
-      if (runId === runIdRef.current) resume();
+      if (runId === runIdRef.current) {
+        freshEars();
+        resume();
+      }
     },
-    [go, playBrowser, playKokoro, resume, say],
+    [freshEars, go, playBrowser, playKokoro, resume, say],
   );
 
   // Reminders and the morning brief. While this page is listening it speaks
@@ -836,7 +895,7 @@ export function UltronPage() {
         interrupt();
       }
       // "stop" / "wait" just silences Ultron (already done above); no reply.
-      if (STOP_WORDS.test(said)) return resume();
+      if (isStop(said)) return resume();
       const ignore = (why: string) => {
         if (said) setLog((l) => [...l, { role: 'system', text: `Ignored “${said}” (${why}).` }]);
         resume();
@@ -845,13 +904,13 @@ export function UltronPage() {
       if (said.length < 2 || /^(thank you\.?|you\.?|bye\.?|\.+)$/i.test(said)) return ignore('sounded like noise');
       if (settingsRef.current.wakeWord) {
         // ponytail: fuzzy list of how speech-to-text tends to mishear "Ultron".
-        const WAKE = /\b(ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b/i;
+        const WAKE = /(?:\b(?:ultron|ultrons|ultran|altron|alltron|all tron|ul tron|ultra on)\b|(?:آل|ال|اول)[\s‌]?تر[وا]ن)/i;
         // Only the first question needs the wake word; follow-ups within
         // FOLLOW_UP_MS of Ultron finishing a reply are heard directly.
         const awake = Date.now() < awakeRef.current;
         if (!awake && !WAKE.test(said)) return ignore('no “Ultron” wake word — turn it off in Settings to talk freely');
         if (!awake) orbBeat('wakeAt');
-        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?]?\\s*`, 'i'), '') || 'Yes?';
+        said = said.replace(new RegExp(`^.*?${WAKE.source}[,.!?،؟]?\\s*`, 'i'), '') || 'Yes?';
       }
       await respond(said);
     },
@@ -1196,10 +1255,12 @@ export function UltronPage() {
           <div ref={logRef} className="jv-log-body" aria-live="polite" hidden={folded.log}>
             {!log.some((l) => l.role !== 'system') && <p className="jv-hint">Press Space or tap the core, then speak. You can also type below.</p>}
             {log.map((l, i) => l.role !== 'system' && (
-              <p key={i} className={`jv-line jv-${l.role}`}>
+              <div key={i} className={`jv-line jv-${l.role}`}>
                 <b>{l.role === 'user' ? 'You' : l.role === 'ultron' ? 'Ultron' : 'System'}</b>
-                {l.text || <span className="jv-dots" aria-label="thinking">···</span>}
-              </p>
+                {!l.text ? <span className="jv-dots" aria-label="thinking">···</span>
+                  : l.role === 'ultron' ? <Markdown text={l.text} />
+                  : <span className="jv-text" dir="auto">{l.text}</span>}
+              </div>
             ))}
           </div>
         </aside>
@@ -1223,7 +1284,7 @@ export function UltronPage() {
             <span className="jv-dot" />
             {statusText}
           </div>
-          <p className="jv-live" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
+          <p className="jv-live" dir="auto" aria-live="polite">{heardLive && `“${heardLive}”`}</p>
         </div>
 
         <aside className={`jv-panel jv-sys ${folded.sys ? 'jv-folded' : ''}`} aria-label="System status">
@@ -1270,7 +1331,7 @@ export function UltronPage() {
           {phase === 'speaking' || phase === 'thinking' ? <Square size={18} /> : listening ? <Mic size={20} /> : <MicOff size={20} />}
         </button>
         <label className="sr-only" htmlFor="jv-input">Message Ultron</label>
-        <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
+        <input id="jv-input" dir="auto" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Type a command…" autoComplete="off" />
         <button type="submit" className="jv-icon" aria-label="Send" disabled={!draft.trim()}>
           <Send size={18} />
         </button>
@@ -1371,6 +1432,7 @@ export function UltronPage() {
                 <option value="en-GB">English (UK)</option>
                 <option value="en-US">English (US)</option>
                 <option value="hi-IN">Hindi (Ultron replies in Hindi)</option>
+                <option value="fa-IR">فارسی (Persian)</option>
               </select>
             </label>
 
@@ -1487,12 +1549,12 @@ const CSS = `
 .jv{--bg:#070203;--panel:rgba(18,4,6,.42);--line:color-mix(in srgb,var(--acc) 28%,transparent);--text:#ffe8e4;--muted:#c49a95;
   position:fixed;inset:0;display:flex;flex-direction:column;overflow:hidden;color:var(--text);
   background:radial-gradient(ellipse at 50% 45%,color-mix(in srgb,var(--acc) 14%,#160405) 0%,var(--bg) 55%,#000 100%);
-  font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+  font:15px/1.5 "Vazir FA","Segoe UI Variable","Segoe UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 .jv *{box-sizing:border-box}
 .jv-grid{position:absolute;inset:0;pointer-events:none;
   background-image:linear-gradient(color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--acc) 6%,transparent) 1px,transparent 1px);
   background-size:56px 56px;mask-image:radial-gradient(ellipse at center,#000 25%,transparent 75%)}
-.jv-credit{display:block;margin-top:6px;font:11px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;color:var(--muted);text-decoration:none;opacity:.8}
+.jv-credit{display:block;margin-top:6px;font:11px/1 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.08em;color:var(--muted);text-decoration:none;opacity:.8}
 .jv-credit:hover{color:var(--acc);opacity:1}
 .jv-splash{position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:var(--bg);pointer-events:none;animation:jv-splash 2.6s ease forwards}
 .jv-splash .jv-brand{font-size:34px}
@@ -1500,10 +1562,10 @@ const CSS = `
 @keyframes jv-splash{0%,75%{opacity:1}100%{opacity:0;visibility:hidden}}
 @media (prefers-reduced-motion:reduce){.jv-splash{display:none}}
 .jv-top{position:relative;display:flex;justify-content:space-between;align-items:center;padding:18px 24px}
-.jv-brand{font:600 20px/1 "Cascadia Mono",Consolas,ui-monospace,monospace;letter-spacing:.42em;color:var(--acc);text-shadow:0 0 14px color-mix(in srgb,var(--acc) 60%,transparent)}
-.jv-sub{margin-top:6px;font:12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+.jv-brand{font:600 20px/1 "Vazir FA","Cascadia Mono",Consolas,ui-monospace,monospace;letter-spacing:.42em;color:var(--acc);text-shadow:0 0 14px color-mix(in srgb,var(--acc) 60%,transparent)}
+.jv-sub{margin-top:6px;font:12px/1 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
 .jv-top-right{display:flex;align-items:center;gap:10px}
-.jv-clock{display:flex;flex-direction:column;align-items:flex-end;margin-right:8px;font-family:"Cascadia Mono",Consolas,monospace}
+.jv-clock{display:flex;flex-direction:column;align-items:flex-end;margin-right:8px;font-family:"Vazir FA","Cascadia Mono",Consolas,monospace}
 .jv-clock span{font-size:22px;letter-spacing:.06em}
 .jv-clock small{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.15em}
 .jv-icon{display:grid;place-items:center;width:44px;height:44px;border:1px solid var(--line);border-radius:10px;background:transparent;color:var(--text);cursor:pointer;transition:background .2s,border-color .2s}
@@ -1515,11 +1577,24 @@ const CSS = `
 .jv-panel::before,.jv-panel::after{content:"";position:absolute;width:14px;height:14px;border-color:var(--acc);border-style:solid}
 .jv-panel::before{top:-1px;left:-1px;border-width:2px 0 0 2px;border-top-left-radius:14px}
 .jv-panel::after{bottom:-1px;right:-1px;border-width:0 2px 2px 0;border-bottom-right-radius:14px}
-.jv-panel h2{margin:0 0 12px;font:600 12px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
+.jv-panel h2{margin:0 0 12px;font:600 12px/1 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
 .jv-log{max-height:calc(100vh - 190px)}
 .jv-log-body{overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding-right:6px;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
-.jv-line{margin:0;font-size:15px;line-height:1.55}
-.jv-line b{display:block;font:600 11px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
+.jv-line{margin:0;font-size:15px;line-height:1.75}
+.jv-text{display:block}
+.jv-line [dir],.jv-live{letter-spacing:0;text-align:start}
+.jv-live{text-align:center}
+.jv-md{overflow-wrap:anywhere}
+.jv-md>*{margin:0 0 6px}.jv-md>:last-child{margin-bottom:0}
+.jv-md h3{font-size:1.05em;color:var(--acc)}
+.jv-md ul,.jv-md ol{padding-inline-start:22px;list-style:revert}
+.jv-md strong{font-weight:700}
+.jv-md code{font-family:"Cascadia Mono",Consolas,monospace;font-size:.9em;direction:ltr;unicode-bidi:isolate}
+.jv-md pre{padding:8px 10px;overflow-x:auto;border:1px solid var(--line);border-radius:8px;text-align:left}
+.jv-md blockquote{padding-inline-start:10px;border-inline-start:2px solid var(--line);color:var(--muted)}
+.jv-md table{border-collapse:collapse;font-size:13px}.jv-md th,.jv-md td{border:1px solid var(--line);padding:3px 8px;text-align:start}
+.jv-md a{color:var(--acc)}
+.jv-line b{display:block;font:600 11px/1.6 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.2em;text-transform:uppercase;color:var(--muted)}
 .jv-ultron b{color:var(--acc)}
 .jv-system{color:#ffb4a8;font-size:13px}
 .jv-hint{margin:0;color:var(--muted);font-size:14px}
@@ -1528,14 +1603,14 @@ const CSS = `
 .jv-sub-h{margin-top:18px!important}
 .jv-sys .jv-hint{grid-column:1/-1;text-align:left;white-space:normal;font-size:13px}
 .jv-sys dl{display:grid;grid-template-columns:auto 1fr;gap:10px 14px;margin:0;font-size:14px}
-.jv-sys dt{color:var(--muted);font:12px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
+.jv-sys dt{color:var(--muted);font:12px/1.6 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
 .jv-sys dd{margin:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jv-sev-row{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 10px}
-.jv-sev{font:600 10px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;padding:4px 7px;border-radius:6px;border:1px solid currentColor;white-space:nowrap}
+.jv-sev{font:600 10px/1 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.08em;text-transform:uppercase;padding:4px 7px;border-radius:6px;border:1px solid currentColor;white-space:nowrap}
 .jv-finds{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px;max-height:200px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
 .jv-find{display:grid;grid-template-columns:10px 1fr auto;align-items:center;gap:8px;font-size:12px}
 .jv-find-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.jv-find-target{color:var(--muted);font:11px/1.4 "Cascadia Mono",Consolas,monospace;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jv-find-target{color:var(--muted);font:11px/1.4 "Vazir FA","Cascadia Mono",Consolas,monospace;max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jv-sev-dot{width:9px;height:9px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
 .jv-sev-critical{color:#ff3b3b}
 .jv-sev-high{color:#ff6b3d}
@@ -1570,7 +1645,7 @@ const CSS = `
 .jv-thinking .r2,.jv-thinking .r4{animation-duration:6s}
 .jv-idle .jv-rings{opacity:.12}
 .jv-rings{transition:opacity .4s;opacity:.22}
-.jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
+.jv-status{display:flex;align-items:center;gap:10px;font:600 13px/1 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.35em;text-transform:uppercase;color:var(--acc)}
 .jv-live{min-height:1.6em;max-width:min(560px,80vw);margin:0;text-align:center;font-size:17px;color:var(--text);opacity:.9}
 .jv-dot{width:8px;height:8px;border-radius:50%;background:var(--acc);box-shadow:0 0 10px var(--acc)}
 .jv-listening .jv-dot,.jv-speaking .jv-dot{animation:jv-blink 1.2s ease-in-out infinite}
@@ -1590,8 +1665,8 @@ const CSS = `
 .jv-actions li div{display:flex;justify-content:space-between;gap:8px}
 .jv-actions b{color:var(--acc);font-weight:600}
 .jv-actions time{font-size:12px}
-.jv-actions code{font:12px/1.4 "Cascadia Mono",Consolas,monospace;color:var(--text,#cfe)}
-.jv-drawer h2{margin:0;font:600 13px/1 "Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
+.jv-actions code{font:12px/1.4 "Vazir FA","Cascadia Mono",Consolas,monospace;color:var(--text,#cfe)}
+.jv-drawer h2{margin:0;font:600 13px/1 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.3em;text-transform:uppercase;color:var(--acc)}
 .jv-drawer label,.jv-drawer fieldset{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;border:0;font-size:14px;color:var(--muted)}
 .jv-drawer legend{margin-bottom:8px}
 .jv-drawer output{float:right;color:var(--text)}
@@ -1606,11 +1681,11 @@ const CSS = `
 .jv-reset:hover{color:var(--text);border-color:var(--acc)}
 .jv-tour-scrim{justify-content:center;align-items:center;z-index:20;background:rgba(0,0,0,.6)}
 .jv-tour{width:min(560px,calc(100% - 32px));max-height:calc(100% - 48px);overflow-y:auto;gap:12px;padding:24px 28px;font-size:15px;line-height:1.55;color:var(--text)}
-.jv-tour h2{margin:0;font:600 15px/1.2 "Cascadia Mono",Consolas,monospace;letter-spacing:.25em;text-transform:uppercase;color:var(--acc)}
+.jv-tour h2{margin:0;font:600 15px/1.2 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.25em;text-transform:uppercase;color:var(--acc)}
 .jv-tour p,.jv-tour ul{margin:0;color:var(--muted)}
 .jv-tour ul{padding-left:20px;display:flex;flex-direction:column;gap:6px}
 .jv-tour b{color:var(--text)}
-.jv-tour kbd{padding:1px 6px;border:1px solid var(--line);border-radius:4px;font:12px "Cascadia Mono",Consolas,monospace}
+.jv-tour kbd{padding:1px 6px;border:1px solid var(--line);border-radius:4px;font:12px "Vazir FA","Cascadia Mono",Consolas,monospace}
 .jv-tour-dots{display:flex;gap:6px}
 .jv-tour-dots span{width:24px;height:4px;border-radius:2px;background:var(--line)}
 .jv-tour-dots .done{background:color-mix(in srgb,var(--acc) 50%,transparent)}
@@ -1623,7 +1698,7 @@ const CSS = `
 .jv-go:disabled{opacity:.4;cursor:default}
 .jv-skills{margin:0;display:flex;flex-direction:column;gap:8px}
 .jv-skills div{display:grid;grid-template-columns:130px 1fr;gap:12px}
-.jv-skills dt{color:var(--acc);font:600 12px/1.6 "Cascadia Mono",Consolas,monospace;letter-spacing:.06em;text-transform:uppercase}
+.jv-skills dt{color:var(--acc);font:600 12px/1.6 "Vazir FA","Cascadia Mono",Consolas,monospace;letter-spacing:.06em;text-transform:uppercase}
 .jv-skills dd{margin:0;color:var(--muted);font-size:14px;line-height:1.45}
 .jv-skills small{display:block;color:var(--text);font-size:13px}
 .jv-voice{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}

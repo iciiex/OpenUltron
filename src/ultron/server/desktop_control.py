@@ -88,9 +88,13 @@ NAMES = {t["function"]["name"] for t in TOOLS}
 
 _RISKY = re.compile(
     r"\b(delete|remove|erase|format|uninstall|install|send|post|publish|submit|buy|pay|purchase|order|"
-    r"transfer|empty recycle|reset|sign out|log ?out|shut ?down|restart|turn off|allow|grant|accept|agree)\b",
+    r"transfer|empty recycle|reset|sign out|log ?out|shut ?down|restart|turn off|allow|grant|accept|agree)\b"
+    # Persian labels (no \b: they are often glued to other words)
+    r"|ارسال|بفرست|فرستادن|حذف|پاک|خرید|پرداخت|انتقال|خروج|خاموش|راه.?اندازی مجدد|نصب|ت[أا][یئ]ی?د|قبول|موافق|اجازه|انتشار",
     re.I,
 )
+# Keys that send, activate the focused button or delete, alone or in any combo.
+_ACTION_KEYS = {"enter", "return", "space", "delete", "del"}
 _RISKY_KEYS = {
     "alt+f4",
     "ctrl+w",
@@ -388,10 +392,10 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
         app = str(args.get("app", "") or "")
         if name == "desktop_keys":
             combo = str(args.get("keys", "")).strip().lower().replace(" ", "")
-            if combo in _RISKY_KEYS:
+            if combo in _RISKY_KEYS or _ACTION_KEYS & set(combo.split("+")):
                 return {
-                    "confirm": f"I'm about to press {combo} in {app or 'the active window'}. That can close or delete "
-                    "things. Say yes to press it, or cancel.",
+                    "confirm": f"می‌خواهم کلید {combo} را در {app or 'پنجرهٔ فعال'} بزنم. ممکن است چیزی ارسال، "
+                    "بسته یا حذف شود. بگویید بله یا لغو.",
                     "action": "keys",
                     "args": {"keys": combo, "app": app},
                 }
@@ -420,8 +424,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
             }
             if _RISKY.search(ctrl.name or target):
                 return {
-                    "confirm": f"I'm about to click “{ctrl.name}” in {win.Name}. That may delete, send, buy, install "
-                    "or change something. Say yes to click it, or cancel.",
+                    "confirm": f"می‌خواهم روی «{ctrl.name}» در {win.Name} کلیک کنم. ممکن است چیزی ارسال، حذف "
+                    "یا تغییر کند. بگویید بله یا لغو.",
                     "action": "click",
                     "args": payload,
                 }
@@ -429,7 +433,8 @@ def run(name: str, args: dict[str, Any], said: str) -> Any:
 
         if name == "desktop_type":
             text, field = (
-                str(args.get("text", ""))[:2000],
+                # a newline would press Enter (= send) without asking
+                re.sub(r"[\r\n\t\v\f\u2028\u2029]+", " ", str(args.get("text", ""))[:2000]),
                 str(args.get("field", "") or "").strip(),
             )
             if re.search(r"pass(word|code)|\bpin\b|otp|cvv|card number", field, re.I):

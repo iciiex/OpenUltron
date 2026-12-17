@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import io
+import logging
 import os
 import re
 import threading
+import wave
+from pathlib import Path
 
 import numpy as np
 
@@ -20,6 +23,8 @@ PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
 RATE = os.environ.get("ULTRON_RATE", "-6%")
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
 HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", "hi-IN-MadhurNeural")
+# Persian script gets a Persian voice.
+PERSIAN_VOICE = os.environ.get("ULTRON_PERSIAN_VOICE", "fa-IR-FaridNeural")
 
 
 def fx(audio: np.ndarray, sr: int, amount: float | None = None) -> np.ndarray:
@@ -62,16 +67,57 @@ def warm() -> None:
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 
 
+def _voice_for(text: str, voice: str | None) -> str:
+    if re.search("[\u0900-\u097f]", text):
+        return HINDI_VOICE
+    if re.search("[\u0600-\u06ff]", text):
+        return PERSIAN_VOICE
+    return voice or VOICE
+
+
+_PIPER: dict = {}
+_PIPER_LOCK = threading.Lock()
+
+
+def _piper(text: str, model: str) -> tuple[np.ndarray, int]:
+    """Offline Persian speech: ULTRON_PERSIAN_VOICE=piper:<path to .onnx>."""
+    import soundfile as sf
+    from piper import PiperVoice
+
+    path = Path(model)
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parents[2] / path  # the repo folder
+    with _PIPER_LOCK:  # load once; one synthesis at a time
+        if model not in _PIPER:
+            _PIPER[model] = PiperVoice.load(str(path))
+        out = io.BytesIO()
+        with wave.open(out, "wb") as wav:
+            _PIPER[model].synthesize_wav(text, wav)
+    out.seek(0)
+    data, sr = sf.read(out, dtype="float32")
+    return data, sr
+
+
 def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
     """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet (Edge TTS)."""
-    import edge_tts
     import soundfile as sf
+
+    chosen = _voice_for(text, voice)
+    if chosen.startswith("piper:"):
+        try:
+            data, sr = _piper(text, chosen[len("piper:") :])
+            return fx(data, sr), sr
+        except Exception:
+            logging.getLogger(__name__).warning("Piper failed", exc_info=True)
+            chosen = "fa-IR-FaridNeural"
+
+    import edge_tts
 
     async def grab() -> bytes:
         buf = b""
         async for chunk in edge_tts.Communicate(
             text,
-            HINDI_VOICE if re.search("[\u0900-\u097f]", text) else voice or VOICE,
+            chosen,
             rate=RATE,
             pitch=PITCH,
         ).stream():
